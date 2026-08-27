@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Canopy Wallet — Sepolia",
+  "version": "0.1.0",
+  "description": "A testnet-only local EVM wallet with explicit transaction review.",
+  "action": {
+    "default_title": "Canopy Wallet",
+    "default_popup": "index.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": ["storage"],
+  "host_permissions": ["https://ethereum-sepolia-rpc.publicnode.com/*"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src https://ethereum-sepolia-rpc.publicnode.com; base-uri 'none';"
+  },
+  "minimum_chrome_version": "102"
+}
