@@ -1,70 +1,68 @@
 # Canopy Wallet
 
-**Canopy Wallet** is a focused, testnet-only Chromium browser wallet for Ethereum Sepolia. It demonstrates browser-extension engineering, local encrypted custody, EVM transaction preflight, and an explicit confirmation flow within a polished React and TypeScript popup.
+**Canopy Wallet** is a mobile-first, testnet-only self-custody wallet foundation for Ethereum Sepolia. It runs in a normal browser, can be installed as a Progressive Web App (PWA) where the browser supports it, and also packages as a minimal Chromium Manifest V3 extension. The project demonstrates local encrypted vault storage, explicit native-transfer review, and a deliberately narrow security surface in React and TypeScript.
 
-> **Do not use with real funds.** This project has not received an independent security audit. It enables Sepolia native-ETH transfers only and is a reviewable engineering project, not a production custody product.
+> **Do not use with real funds.** Canopy has not received an independent security audit. It supports **Sepolia native ETH only** and is a reviewable engineering project, not a provider-grade custody product.
 
-## What it does
+## What is implemented
 
-Canopy creates a new EOA or imports one EVM private key, persists only an AES-GCM-encrypted vault record in extension storage, and holds the decrypted signer only in active memory after local password unlock. Before a send, it validates the recipient and amount, verifies chain ID, reads balance and fee data, estimates gas, calculates maximum cost, and requires an unambiguous review action before broadcasting.
+Canopy creates a new EVM account or imports one test private key, then stores only an AES-GCM-encrypted vault envelope. The decrypted signer is retained only in active application memory after local password unlock. A send flow validates recipient and amount, checks Sepolia identity, reads balance and fee data, estimates gas, presents the maximum total cost, and requires a specific review action before one broadcast attempt.
 
-| Area | Implementation | Safety boundary |
-| --- | --- | --- |
-| Extension | Chrome Manifest V3 popup and minimal background worker. | No content scripts, injected provider, dApp bridge, or externally connectable API. |
-| Vault | PBKDF2-derived, non-extractable AES-GCM key and random salt/IV. | Password, private key, and recovery phrase are never intentionally persisted in plaintext or logged. |
-| Chain | Exact `11155111` Ethereum Sepolia allowlist. | Mainnet and arbitrary networks are rejected. |
-| Transfers | Native ETH only, with balance, fee, gas, and maximum-cost preflight. | No contract data, token approvals, swaps, NFTs, batches, or automatic retries. |
-| Feedback | Dynamic Island-style `aria-live` transaction status capsule. | “Submitted” is not presented as “confirmed.” |
+| Area | Browser/PWA implementation | Chromium extension implementation | Deliberate boundary |
+| --- | --- | --- | --- |
+| Persistent vault | Encrypted envelope in origin-scoped IndexedDB. | Encrypted envelope in `chrome.storage.local`. | No plaintext key, recovery phrase, or password is intentionally persisted. |
+| Session metadata | Held only in process memory. | Public address uses extension session storage. | Browser/PWA mode never makes session metadata durable. |
+| Installation | Manifest, 192/512px icons, standalone display, and a static-shell service worker. | MV3 popup and minimal background worker. | PWA availability and install UI depend on the browser and platform. |
+| Network | Exact Sepolia chain ID `11155111`. | Exact Sepolia chain ID `11155111`. | No mainnet, arbitrary networks, or automatic endpoint switching. |
+| Transfers | Native ETH with review-first preflight. | Native ETH with review-first preflight. | No tokens, contracts, approvals, swaps, NFTs, batches, or automatic retries. |
 
-## Install and run
+## Run locally
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm lint
 pnpm test
 pnpm build
+pnpm preview --host 0.0.0.0 --port 4175
 ```
 
-For local UI development, run `pnpm dev`. The development site intentionally uses memory-only vault storage and labels that condition. To test actual extension storage, run `pnpm build`, open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select `dist/`.
+`pnpm build` produces one Vite artifact and runs two independent policy checks: `verify:pwa` validates the built manifest, icons, static-only cache rule, and offline shell fallback; `verify:extension` rejects weakened MV3 permissions, content scripts, wildcard host access, external connections, or a weak extension CSP.
 
-## Architecture
+For PWA testing, serve the production build over HTTPS or localhost. Chromium-based browsers require a manifest containing a name, 192px and 512px icons, `start_url`, display mode, and no related native-app preference for install promotion; the in-page install button relies on `beforeinstallprompt`, which iOS does not support.[1] Canopy therefore shows platform-specific Add-to-Home-Screen guidance on iOS instead of promising a universal button.
 
-```text
-React popup (App.tsx)
-  ├── storage.ts      → Chrome trusted-context vault store / memory preview adapter
-  ├── vault.ts        → WebCrypto encryption plus Ethers wallet creation/import/unlock
-  ├── transaction.ts  → pure recipient, amount, testnet, and maximum-cost rules
-  ├── wallet.ts       → Sepolia-only provider, read, preflight, broadcast, confirmation
-  └── IslandToast.tsx → non-sensitive status feedback
+To inspect the extension, run `pnpm build`, open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `dist/`.
 
-Manifest V3 background worker → locks storage visibility to trusted extension contexts
-```
+## Storage and recovery expectations
 
-The locked/onboarding popup defers Ethers-dependent modules until a wallet action is requested. `scripts/verify-extension.mjs` rejects a non-MV3 manifest, added permissions, wildcard host access, content scripts, and a weak packaged-code CSP.
+Browser/PWA storage is local to the current browser origin. IndexedDB is asynchronous, transactional, subject to same-origin controls, and governed by browser quota/eviction behavior; clearing site data or browser eviction can remove the encrypted vault.[2] An installed PWA does **not** create a native secure enclave, automatic backup, or cross-browser sync. Extension and browser/PWA vaults are separate and do not migrate automatically.
+
+Write the recovery phrase down offline during account creation. The phrase is presented once and is cleared from interface state when the flow is completed. Canopy does not provide remote backup, account recovery, or support-assisted restoration.
+
+## PWA offline posture
+
+Canopy’s service worker uses an explicit cache policy: it precaches the locked application shell and may runtime-cache only same-origin static build assets under `/assets/`. It does not intercept or cache cross-origin RPC traffic, browser vault data, dynamic application data, exports, or arbitrary same-origin paths. Service workers can intercept requests and control granular caching, which is why the scope is intentionally conservative.[3]
+
+The cached shell can render without a connection. Unlocking a locally stored vault remains a local operation, but balance reads, transfer preflight, broadcast, confirmation, and live network status still require a reachable Sepolia RPC endpoint. Browser online/offline signals are advisory only and are never treated as proof that RPC is available.
 
 ## Security posture
 
-Canopy uses the async Ethers wallet path because Ethers advises asynchronous encrypted-wallet APIs over synchronous work that can freeze the UI.[1] WebCrypto derives an AES-GCM encryption key through PBKDF2, which MDN documents as appropriate for password-derived key material.[2] Its MV3 storage strategy follows Chrome’s current extension storage documentation.[3]
+Canopy derives a non-extractable AES-GCM key from the local password via PBKDF2 and a fresh random salt, then persists an encrypted envelope only. Web Crypto documents PBKDF2 as a password-derived-key mechanism and AES-GCM as a supported derived-key target.[4] The extension path uses Manifest V3 and restricts extension storage to trusted contexts; Chrome documents both MV3’s packaged-code model and extension-storage access controls.[5] [6]
 
-This is not a complete security program. It does **not** protect against a compromised device or browser, malicious extensions, extension-distribution compromise, unsafe passwords, untrusted RPC responses, or deliberate approval of an incorrect recipient. Read [the security review](docs/security-review.md), [UX architecture](docs/ux-architecture.md), [state matrix](docs/state-matrix.md), and [full specification](SPEC.md) for explicit limits.
+This project does **not** defend against a compromised device or browser profile, malicious extensions, malicious dependencies, endpoint compromise, unsafe passwords, malicious recovery handling, or a user deliberately approving an incorrect recipient. It contains no independent audit, warranty, or provider-parity claim. Read the [security review](docs/security-review.md), [UX architecture](docs/ux-architecture.md), [state matrix](docs/state-matrix.md), and [full specification](SPEC.md) before reusing any part of the project.
 
-## Quality checks
+## Scope intentionally deferred
 
-| Check | Purpose |
-| --- | --- |
-| `pnpm test` | Nine deterministic tests for vault encryption/unlock and native transfer safeguards. |
-| `pnpm lint` | Static TypeScript and React quality checks. |
-| `pnpm build` | Strict TypeScript compilation, Vite production bundle, then extension-policy verification. |
-| CI | Repeats lockfile install, lint, test, and build on Node 22. |
-
-## Scope deliberately deferred
-
-Hardware wallets, recovery-phrase import, multi-account derivation, token portfolios, contract interactions, dApp connections, EIP-1193 injection, telemetry, remote backups, and mainnet operation are not in this release. Each requires separate security and product work. There is no warranty or audit representation.
+Hardware-backed keys, native keychain/Secure Enclave integration, mnemonic import, multi-account derivation, tokens, NFT handling, swaps, dApp injection, EIP-1193 provider support, transaction-history indexing, phishing detection, remote backups, telemetry, mainnet, and real-fund validation are deferred. Each needs its own product decision, threat model, testing strategy, and security review.
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
 
-[1]: https://docs.ethers.org/v6/api/wallet/ "Ethers v6 Wallet API"
-[2]: https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/deriveKey "MDN Web Crypto SubtleCrypto.deriveKey"
-[3]: https://developer.chrome.com/docs/extensions/reference/api/storage "Chrome for Developers: chrome.storage"
+## References
+
+[1]: https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable "MDN: Making PWAs installable"
+[2]: https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API "MDN: IndexedDB API"
+[3]: https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API "MDN: Service Worker API"
+[4]: https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/deriveKey "MDN: SubtleCrypto.deriveKey"
+[5]: https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3 "Chrome for Developers: Manifest V3"
+[6]: https://developer.chrome.com/docs/extensions/reference/api/storage "Chrome for Developers: chrome.storage"

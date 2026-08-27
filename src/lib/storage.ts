@@ -26,6 +26,74 @@ export class MemoryVaultStorage implements VaultStorage {
   async getSessionAddress(): Promise<string | null> { return this.sessionAddress }
 }
 
+/**
+ * Browser-native encrypted-vault persistence. IndexedDB is asynchronous and
+ * origin-scoped; the record is encrypted before this adapter receives it.
+ * Source: https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API
+ */
+export class IndexedDbVaultStorage implements VaultStorage {
+  private readonly database: Promise<IDBDatabase>
+  private sessionAddress: string | null = null
+
+  constructor(databaseName = 'canopy-wallet') {
+    this.database = openVaultDatabase(databaseName)
+  }
+
+  async get(): Promise<VaultRecord | null> {
+    const database = await this.database
+    const transaction = database.transaction('vault', 'readonly')
+    const value = await requestValue<unknown>(transaction.objectStore('vault').get('canopy-vault'))
+    await transactionFinished(transaction)
+    return isVaultRecord(value) ? { ...value } : null
+  }
+
+  async set(record: VaultRecord): Promise<void> {
+    const database = await this.database
+    const transaction = database.transaction('vault', 'readwrite')
+    transaction.objectStore('vault').put({ ...record }, 'canopy-vault')
+    await transactionFinished(transaction)
+  }
+
+  async clear(): Promise<void> {
+    const database = await this.database
+    const transaction = database.transaction('vault', 'readwrite')
+    transaction.objectStore('vault').delete('canopy-vault')
+    await transactionFinished(transaction)
+    this.sessionAddress = null
+  }
+
+  async setSessionAddress(address: string | null): Promise<void> { this.sessionAddress = address }
+  async getSessionAddress(): Promise<string | null> { return this.sessionAddress }
+  async close(): Promise<void> { (await this.database).close() }
+}
+
+function openVaultDatabase(name: string): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(name, 1)
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains('vault')) request.result.createObjectStore('vault')
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('Unable to open browser vault storage.'))
+    request.onblocked = () => reject(new Error('Browser vault storage is blocked by another open session.'))
+  })
+}
+
+function requestValue<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('Browser vault storage request failed.'))
+  })
+}
+
+function transactionFinished(transaction: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve()
+    transaction.onerror = () => reject(transaction.error ?? new Error('Browser vault storage transaction failed.'))
+    transaction.onabort = () => reject(transaction.error ?? new Error('Browser vault storage transaction was aborted.'))
+  })
+}
+
 type ExtensionStorageArea = {
   get(keys: string | string[]): Promise<Record<string, unknown>>
   set(items: Record<string, unknown>): Promise<void>
